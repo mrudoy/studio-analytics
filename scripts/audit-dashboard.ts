@@ -262,8 +262,20 @@ function requirePayload(stats: Record<string, any>): void {
   if (!Array.isArray(stats.trends?.monthly) || stats.trends.monthly.length === 0) bad.push("trends.monthly (empty/missing)");
   else stats.trends.monthly.forEach((m: any, i: number) => {
     str(m?.period, `trends.monthly[${i}].period`);
-    for (const f of ["memberChurn", "sky3Churn", "skyTingTvChurn", "newMembers", "newSky3", "newSkyTingTv"]) {
+    for (const f of ["memberChurn", "sky3Churn", "skyTingTvChurn", "newMembers", "newSky3", "newSkyTingTv", "netMemberGrowth", "netSky3Growth"]) {
       num(m?.[f], `trends.monthly[${i}].${f}`);
+    }
+  });
+
+  // trends.weekly drives the SAME Members/Sky3 growth cards as trends.monthly
+  // (page.tsx CategoryDetail weeklyKey*), overridden from movement in route.ts's
+  // own weekly loop. Anchor 10 reads the new/churn/net triple on BOTH arrays, so
+  // an absent or malformed weekly row is UNAVAILABLE, never a mismatch.
+  if (!Array.isArray(stats.trends?.weekly) || stats.trends.weekly.length === 0) bad.push("trends.weekly (empty/missing)");
+  else stats.trends.weekly.forEach((w: any, i: number) => {
+    str(w?.period, `trends.weekly[${i}].period`);
+    for (const f of ["memberChurn", "sky3Churn", "newMembers", "newSky3", "netMemberGrowth", "netSky3Growth"]) {
+      num(w?.[f], `trends.weekly[${i}].${f}`);
     }
   });
 
@@ -797,6 +809,48 @@ async function main() {
       : `${comparedPairs} (category,month) pairs + ${comparedTrendRows} trends.monthly rows identical`,
     independent: "trends.churnRates AND trends.monthly must equal movement.monthly (route.ts overrides both)",
   });
+
+  // ── Anchor 10: rendered Net == rendered New − rendered Churn ───────────────
+  // The Members and Sky3 growth cards print New, Churn and Net off ONE trend row
+  // (page.tsx CategoryDetail weeklyKeyNew/Churn/Net + monthlyKey*), so the three
+  // must be arithmetically consistent — a reader subtracts them by eye. This is
+  // a payload-internal identity like mrr.total=Σcategory, and it is the anchor
+  // that catches a partial override: netMemberGrowth/netSky3Growth are
+  // PRECOMPUTED in db-trends.ts from the legacy churn buckets, while route.ts
+  // replaces new/churn from canonical movement. Any future field that gets
+  // overridden without its net being recomputed reopens the same gap (found live
+  // 2026-08-26: every rendered weekly and monthly row disagreed, e.g. 2026-02
+  // Sky3 showed net=-10 where new−churn=+28, a sign flip).
+  //
+  // TV is deliberately absent: page.tsx derives the TV net inline from the same
+  // two fields, so there is no stored TV net that can go stale.
+  {
+    const NET_PAIRS = [
+      ["netMemberGrowth", "newMembers", "memberChurn"],
+      ["netSky3Growth", "newSky3", "sky3Churn"],
+    ] as const;
+    const netDrift: string[] = [];
+    let comparedNetRows = 0;
+    for (const kind of ["weekly", "monthly"] as const) {
+      for (const row of stats.trends[kind] as any[]) {
+        comparedNetRows++;
+        for (const [netField, newField, churnField] of NET_PAIRS) {
+          const expected = row[newField] - row[churnField];
+          if (row[netField] !== expected) {
+            netDrift.push(`trends.${kind}:${row.period} ${netField}=${row[netField]} ≠ ${newField}(${row[newField]})−${churnField}(${row[churnField]})=${expected}`);
+          }
+        }
+      }
+    }
+    checks.push({
+      name: "trends.netGrowth=new−churn",
+      // Row count is part of the assertion so an empty trends array cannot pass
+      // vacuously (requirePayload already rejects empty, this is belt-and-braces).
+      ok: netDrift.length === 0 && comparedNetRows > 0,
+      dashboard: netDrift.length ? netDrift.slice(0, 10) : `${comparedNetRows} weekly+monthly rows internally consistent`,
+      independent: "every trends row must satisfy net == new − churn (the three numbers rendered side by side)",
+    });
+  }
 
   // ── Report ─────────────────────────────────────────────────────
   const failed = checks.filter((c) => !c.ok);

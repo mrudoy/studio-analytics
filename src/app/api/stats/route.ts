@@ -503,6 +503,18 @@ export async function GET(request: Request) {
         // misses Pending Cancel and mistimes the churn — inconsistent with the count.
         tw.revenueLost = (mv.member.monthlyCanceledMrr ?? mv.member.canceledMrr)
           + mv.sky3.canceledMrr + mv.skyTingTv.canceledMrr;
+        // netMemberGrowth/netSky3Growth are PRECOMPUTED in db-trends.ts from the
+        // legacy buckets (bucketToTrendRow: new − churn off the
+        // getCanceledAutoRenewsWithClickDate path). The new/churn fields above
+        // have just been replaced with canonical movement values, so leaving the
+        // net stale makes the Members/Sky3 growth cards render a Net that does
+        // not equal the New and Churn printed beside it. Recompute from the
+        // overridden fields — exactly what the TV card already derives inline
+        // (page.tsx: `r.newSkyTingTv - r.skyTingTvChurn`).
+        // Weekly member nets against the monthly-billed churn subset on purpose:
+        // that is the memberChurn value THIS row displays.
+        tw.netMemberGrowth = tw.newMembers - tw.memberChurn;
+        tw.netSky3Growth = tw.newSky3 - tw.sky3Churn;
       }
       const movementMonthlyByPeriod = new Map(movementResult.monthly.map((m) => [m.period, m]));
       for (const tm of trends.monthly) {
@@ -517,6 +529,10 @@ export async function GET(request: Request) {
         // Monthly churn revenue-lost from canonical movement (full member set, to
         // match the monthly memberChurn count above). See weekly note.
         tm.revenueLost = mv.member.canceledMrr + mv.sky3.canceledMrr + mv.skyTingTv.canceledMrr;
+        // Same stale-net repair as the weekly loop above. Monthly member churn is
+        // the full member set here, so the net nets against that.
+        tm.netMemberGrowth = tm.newMembers - tm.memberChurn;
+        tm.netSky3Growth = tm.newSky3 - tm.sky3Churn;
       }
 
       // Also override churnRates.byCategory[*].monthly[*] — that's what the
